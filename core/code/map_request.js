@@ -63,6 +63,12 @@ IITC.map.Request = function () {
   // delay before repeating the render loop. this gives a better chance for user interaction
   this.RENDER_PAUSE = window.isApp ? 0.2 : 0.1; // 200ms mobile, 100ms desktop
 
+  // the longest a render pass runs before it gives way to the browser, in milliseconds, so the map
+  // keeps answering while a big queue is drawn. The pass carries on at once after that
+  this.RENDER_TIME_SLICE = 16;
+  // the entities handled between two looks at the clock
+  this.RENDER_CHUNK_SIZE = 200;
+
   this.REFRESH_CLOSE = 300; // refresh time to use for close views z>12 when not idle and not moving
   this.REFRESH_FAR = 900; // refresh time for far views z <= 12
   this.FETCH_TO_REFRESH_FACTOR = 2; // minimum refresh time is based on the time to complete a data fetch, times this value
@@ -820,20 +826,22 @@ IITC.map.Request.prototype.pauseRenderQueue = function (pause) {
  */
 IITC.map.Request.prototype.processRenderQueue = function () {
   let drawEntityLimit = this.RENDER_BATCH_SIZE;
+  const deadline = performance.now() + this.RENDER_TIME_SLICE;
+  let outOfTime = false;
 
   // TODO: we don't take account of how many of the entities are actually new/removed - they
   //  could already be drawn and not changed. will see how it works like this...
   while (drawEntityLimit > 0 && this.renderQueue.length > 0) {
     const current = this.renderQueue[0];
+    const chunkSize = Math.min(drawEntityLimit, this.RENDER_CHUNK_SIZE);
 
+    // deletions first, as before
     if (current.deleted.length > 0) {
-      const deleteThisPass = current.deleted.splice(0, drawEntityLimit);
+      const deleteThisPass = current.deleted.splice(0, chunkSize);
       drawEntityLimit -= deleteThisPass.length;
       this.renderer.processDeletedGameEntityGuids(deleteThisPass);
-    }
-
-    if (drawEntityLimit > 0 && current.entities.length > 0) {
-      const drawThisPass = current.entities.splice(0, drawEntityLimit);
+    } else if (current.entities.length > 0) {
+      const drawThisPass = current.entities.splice(0, chunkSize);
       drawEntityLimit -= drawThisPass.length;
       this.renderer.processGameEntities(drawThisPass, 'extended');
     }
@@ -842,10 +850,16 @@ IITC.map.Request.prototype.processRenderQueue = function () {
       this.renderQueue.splice(0, 1);
       this.debugTiles.setState(current.id, current.status);
     }
+
+    if (performance.now() >= deadline) {
+      outOfTime = true;
+      break;
+    }
   }
 
   if (this.renderQueue.length > 0) {
-    this.startQueueTimer(this.RENDER_PAUSE);
+    // a pass that ran out of time carries on as soon as the browser has drawn and handled input
+    this.startQueueTimer(outOfTime && drawEntityLimit > 0 ? 0 : this.RENDER_PAUSE);
   } else if (Object.keys(this.queuedTiles).length === 0) {
     this.renderer.endRenderPass();
 

@@ -1,4 +1,4 @@
-import { describe, it, before, after, beforeEach } from 'mocha';
+import { describe, it, before, after, beforeEach, afterEach } from 'mocha';
 import { expect } from 'chai';
 import sinon from 'sinon';
 
@@ -148,6 +148,109 @@ describe('IITC.map.Request tile requests', () => {
 
     expect(handleResponse.calledOnceWith(data, ['a'], true)).to.be.true;
     expect(req.tileRequests.size).to.equal(0);
+  });
+});
+
+describe('IITC.map.Request render queue', () => {
+  let clock;
+  let nowStub;
+
+  beforeEach(() => {
+    clock = 0;
+    nowStub = sinon.stub(performance, 'now').callsFake(() => clock);
+  });
+
+  afterEach(() => {
+    nowStub.restore();
+  });
+
+  // a request whose renderer records the work and spends `msPerChunk` on each call
+  const makeRequest = (msPerChunk) => {
+    const req = new IITC.map.Request();
+    const calls = [];
+    req.renderer = {
+      processDeletedGameEntityGuids: (guids) => {
+        calls.push(['deleted', guids.length]);
+        clock += msPerChunk;
+      },
+      processGameEntities: (entities) => {
+        calls.push(['entities', entities.length]);
+        clock += msPerChunk;
+      },
+      endRenderPass: sinon.spy(),
+    };
+    req.debugTiles = { setState: sinon.spy() };
+    // a tile still loads, so the queue never ends the render pass here
+    req.queuedTiles = { loading: 'loading' };
+    sinon.stub(req, 'startQueueTimer');
+    return { req, calls };
+  };
+
+  const tile = (id, deleted, entities) => ({
+    id,
+    status: 'ok',
+    deleted: Array.from({ length: deleted }, (_, i) => `${id}-d${i}`),
+    entities: Array.from({ length: entities }, (_, i) => [`${id}-e${i}`]),
+  });
+
+  it('draws a quick queue in one pass, deletions first and tile by tile', () => {
+    const { req, calls } = makeRequest(0);
+    req.renderQueue = [tile('a', 250, 300), tile('b', 0, 50)];
+
+    req.processRenderQueue();
+
+    expect(calls).to.deep.equal([
+      ['deleted', 200],
+      ['deleted', 50],
+      ['entities', 200],
+      ['entities', 100],
+      ['entities', 50],
+    ]);
+    expect(req.renderQueue).to.be.empty;
+    expect(req.debugTiles.setState.args).to.deep.equal([
+      ['a', 'ok'],
+      ['b', 'ok'],
+    ]);
+    expect(req.startQueueTimer.called).to.be.false;
+  });
+
+  it('gives way to the browser once a pass took its time slice, and carries on at once', () => {
+    const { req, calls } = makeRequest(10);
+    req.renderQueue = [tile('a', 0, 1000)];
+
+    req.processRenderQueue();
+
+    // 10 ms, then 20 ms: past the slice of 16 ms after the second chunk
+    expect(calls).to.deep.equal([
+      ['entities', 200],
+      ['entities', 200],
+    ]);
+    expect(req.renderQueue[0].entities).to.have.length(600);
+    expect(req.startQueueTimer.calledOnceWith(0)).to.be.true;
+  });
+
+  it('handles at least one chunk in every pass, however slow', () => {
+    const { req, calls } = makeRequest(100);
+    req.renderQueue = [tile('a', 0, 500)];
+
+    req.processRenderQueue();
+
+    expect(calls).to.deep.equal([['entities', 200]]);
+    expect(req.startQueueTimer.calledOnceWith(0)).to.be.true;
+  });
+
+  it('keeps the pause after a full batch', () => {
+    const { req, calls } = makeRequest(0);
+    req.RENDER_BATCH_SIZE = 300;
+    req.renderQueue = [tile('a', 0, 1000)];
+
+    req.processRenderQueue();
+
+    expect(calls).to.deep.equal([
+      ['entities', 200],
+      ['entities', 100],
+    ]);
+    expect(req.startQueueTimer.calledOnceWith(req.RENDER_PAUSE)).to.be.true;
   });
 });
 
