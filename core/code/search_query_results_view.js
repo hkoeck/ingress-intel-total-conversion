@@ -17,6 +17,8 @@ class QueryResultsView {
   constructor(term, confirmed) {
     this.term = term;
     this.confirmed = confirmed;
+    // the results the list shows now
+    this._rendered = [];
     this.container = this.createContainer();
     this.header = this.createHeader();
     this.list = this.createList();
@@ -98,6 +100,8 @@ class QueryResultsView {
 
   /**
    * Renders the search results within the list container and sets up event interactions.
+   * Results added to the end of those shown are appended, anything else draws the whole list again: a query
+   * renders after each result, so drawing all of them each time gets slow with a few hundred matches.
    *
    * @memberof IITC.search.QueryResultsView
    * @function renderResults
@@ -105,14 +109,16 @@ class QueryResultsView {
    * @param {Function} onResultInteraction - A callback function for handling interaction events on results.
    */
   renderResults(results, onResultInteraction) {
-    this.clearList();
+    const shown = this._rendered.length;
+    const appends = shown > 0 && results.length > shown && this._rendered.every((result, i) => result === results[i]);
+    if (!appends) this.clearList();
 
     if (results.length === 0) {
       const noResultsItem = document.createElement('li');
       noResultsItem.textContent = 'No results found.';
       this.list.appendChild(noResultsItem);
     } else {
-      results.forEach((result) => {
+      results.slice(this._rendered.length).forEach((result) => {
         const item = this.createListItem(result);
         item.addEventListener('click', (ev) => onResultInteraction(result, ev));
         item.addEventListener('dblclick', (ev) => onResultInteraction(result, ev));
@@ -122,6 +128,7 @@ class QueryResultsView {
         this.list.appendChild(item);
       });
     }
+    this._rendered = results.slice();
   }
 
   /**
@@ -191,6 +198,7 @@ class QueryResultsView {
    */
   clearList() {
     this.list.innerHTML = '';
+    this._rendered = [];
   }
 }
 
